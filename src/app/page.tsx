@@ -1,15 +1,57 @@
 "use client";
 
-import { useState } from "react";
-import { Product, QuoteItem } from "@/types";
-import { categories, products } from "@/data/mock-data";
+import { useState, useEffect } from "react";
+import { Product, Category, QuoteItem } from "@/types";
+import { getSupabase } from "@/lib/supabase";
 import CategoryTabs from "@/components/CategoryTabs";
 import ProductCard from "@/components/ProductCard";
 import QuoteSummary from "@/components/QuoteSummary";
 
 export default function Home() {
-  const [selectedCategory, setSelectedCategory] = useState(categories[0].id);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [selectedCategory, setSelectedCategory] = useState("");
   const [quoteItems, setQuoteItems] = useState<QuoteItem[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    async function fetchData() {
+      const sb = getSupabase();
+      const [catRes, prodRes] = await Promise.all([
+        sb.from("categories").select("*").order("id"),
+        sb.from("products").select("*").order("created_at"),
+      ]);
+
+      if (catRes.data) {
+        const cats: Category[] = catRes.data.map((c) => ({
+          id: c.id,
+          name: c.name,
+        }));
+        setCategories(cats);
+        if (cats.length > 0) {
+          setSelectedCategory(cats[0].id);
+        }
+      }
+
+      if (prodRes.data) {
+        const prods: Product[] = prodRes.data.map((p) => ({
+          id: p.id,
+          categoryId: p.category_id,
+          company: p.company,
+          productCode: p.product_code,
+          name: p.name,
+          price: p.price,
+          unit: p.unit,
+          imageUrl: p.image_url || "",
+        }));
+        setProducts(prods);
+      }
+
+      setLoading(false);
+    }
+
+    fetchData();
+  }, []);
 
   const filteredProducts = products.filter(
     (p) => p.categoryId === selectedCategory
@@ -35,6 +77,14 @@ export default function Home() {
 
   function handleRemove(productId: string) {
     setQuoteItems((prev) => prev.filter((item) => item.product.id !== productId));
+  }
+
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-gray-50">
+        <p className="text-gray-500">로딩 중...</p>
+      </div>
+    );
   }
 
   return (

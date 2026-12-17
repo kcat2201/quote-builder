@@ -1,23 +1,89 @@
 "use client";
 
-import { useState } from "react";
-import { Product } from "@/types";
-import { categories, products as initialProducts } from "@/data/mock-data";
+import { useState, useEffect, useRef } from "react";
+import { Product, Category } from "@/types";
+import { getSupabase } from "@/lib/supabase";
 
 export default function AdminPage() {
-  const [products, setProducts] = useState<Product[]>(initialProducts);
-  const [selectedCategory, setSelectedCategory] = useState(categories[0].id);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [selectedCategory, setSelectedCategory] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const editFileInputRef = useRef<HTMLInputElement>(null);
 
   const [form, setForm] = useState({
-    categoryId: categories[0].id,
+    categoryId: "",
     company: "",
     productCode: "",
     name: "",
     price: 0,
     unit: "롤",
   });
+  const [imageFile, setImageFile] = useState<File | null>(null);
+
+  useEffect(() => {
+    fetchData();
+  }, []);
+
+  async function fetchData() {
+    const sb = getSupabase();
+    const [catRes, prodRes] = await Promise.all([
+      sb.from("categories").select("*").order("id"),
+      sb.from("products").select("*").order("created_at"),
+    ]);
+
+    if (catRes.data) {
+      const cats: Category[] = catRes.data.map((c) => ({
+        id: c.id,
+        name: c.name,
+      }));
+      setCategories(cats);
+      if (cats.length > 0 && !selectedCategory) {
+        setSelectedCategory(cats[0].id);
+        setForm((prev) => ({ ...prev, categoryId: cats[0].id }));
+      }
+    }
+
+    if (prodRes.data) {
+      const prods: Product[] = prodRes.data.map((p) => ({
+        id: p.id,
+        categoryId: p.category_id,
+        company: p.company,
+        productCode: p.product_code,
+        name: p.name,
+        price: p.price,
+        unit: p.unit,
+        imageUrl: p.image_url || "",
+      }));
+      setProducts(prods);
+    }
+
+    setLoading(false);
+  }
+
+  async function uploadImage(file: File): Promise<string | null> {
+    const ext = file.name.split(".").pop();
+    const fileName = `${Date.now()}.${ext}`;
+    const sb = getSupabase();
+    const { error } = await sb.storage
+      .from("products")
+      .upload(fileName, file);
+
+    if (error) {
+      console.error("Image upload error:", error);
+      return null;
+    }
+
+    const { data } = sb.storage
+      .from("products")
+      .getPublicUrl(fileName);
+
+    return data.publicUrl;
+  }
 
   const filteredProducts = products.filter(
     (p) => p.categoryId === selectedCategory
@@ -33,39 +99,106 @@ export default function AdminPage() {
       price: product.price,
       unit: product.unit,
     });
+    setImageFile(null);
   }
 
-  function handleSave(id: string) {
-    setProducts((prev) =>
-      prev.map((p) =>
-        p.id === id
-          ? { ...p, ...form }
-          : p
-      )
-    );
-    setEditingId(null);
-  }
+  async function handleSave(id: string) {
+    setSaving(true);
 
-  function handleAdd() {
-    const newProduct: Product = {
-      id: `new-${Date.now()}`,
-      ...form,
-      imageUrl: "/images/placeholder.svg",
+    let imageUrl: string | undefined;
+    if (imageFile) {
+      const url = await uploadImage(imageFile);
+      if (url) imageUrl = url;
+    }
+
+    const updateData: Record<string, unknown> = {
+      category_id: form.categoryId,
+      company: form.company,
+      product_code: form.productCode,
+      name: form.name,
+      price: form.price,
+      unit: form.unit,
     };
-    setProducts((prev) => [...prev, newProduct]);
-    setShowAddForm(false);
-    setForm({
-      categoryId: selectedCategory,
-      company: "",
-      productCode: "",
-      name: "",
-      price: 0,
-      unit: "롤",
-    });
+    if (imageUrl) {
+      updateData.image_url = imageUrl;
+    }
+
+    const { error } = await getSupabase()
+      .from("products")
+      .update(updateData)
+      .eq("id", id);
+
+    if (error) {
+      console.error("Update error:", error);
+      alert("수정 중 오류가 발생했습니다.");
+    } else {
+      setEditingId(null);
+      setImageFile(null);
+      await fetchData();
+    }
+
+    setSaving(false);
   }
 
-  function handleDelete(id: string) {
-    setProducts((prev) => prev.filter((p) => p.id !== id));
+  async function handleAdd() {
+    setSaving(true);
+
+    let imageUrl = "";
+    if (imageFile) {
+      const url = await uploadImage(imageFile);
+      if (url) imageUrl = url;
+    }
+
+    const { error } = await getSupabase().from("products").insert({
+      category_id: form.categoryId,
+      company: form.company,
+      product_code: form.productCode,
+      name: form.name,
+      price: form.price,
+      unit: form.unit,
+      image_url: imageUrl,
+    });
+
+    if (error) {
+      console.error("Insert error:", error);
+      alert("추가 중 오류가 발생했습니다.");
+    } else {
+      setShowAddForm(false);
+      setImageFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      setForm({
+        categoryId: selectedCategory,
+        company: "",
+        productCode: "",
+        name: "",
+        price: 0,
+        unit: "롤",
+      });
+      await fetchData();
+    }
+
+    setSaving(false);
+  }
+
+  async function handleDelete(id: string) {
+    if (!confirm("정말 삭제하시겠습니까?")) return;
+
+    const { error } = await getSupabase().from("products").delete().eq("id", id);
+
+    if (error) {
+      console.error("Delete error:", error);
+      alert("삭제 중 오류가 발생했습니다.");
+    } else {
+      await fetchData();
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-gray-50">
+        <p className="text-gray-500">로딩 중...</p>
+      </div>
+    );
   }
 
   return (
@@ -95,6 +228,7 @@ export default function AdminPage() {
                 price: 0,
                 unit: selectedCategory === "wallpaper" ? "롤" : "m²",
               });
+              setImageFile(null);
             }}
             className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 transition-colors"
           >
@@ -190,12 +324,23 @@ export default function AdminPage() {
                 />
               </div>
             </div>
+            <div className="mt-4">
+              <label className="mb-1 block text-xs text-gray-600">상품 이미지</label>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={(e) => setImageFile(e.target.files?.[0] || null)}
+                className="text-sm text-gray-600"
+              />
+            </div>
             <div className="mt-4 flex gap-2">
               <button
                 onClick={handleAdd}
-                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 transition-colors"
+                disabled={saving}
+                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 transition-colors"
               >
-                추가
+                {saving ? "추가 중..." : "추가"}
               </button>
               <button
                 onClick={() => setShowAddForm(false)}
@@ -265,16 +410,26 @@ export default function AdminPage() {
                           className="w-24 mx-auto block rounded border border-gray-300 px-2 py-1 text-sm text-center"
                         />
                       </td>
-                      <td className="px-5 py-3 text-center">
+                      <td className="px-5 py-3">
+                        <div className="mb-2">
+                          <input
+                            ref={editFileInputRef}
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) => setImageFile(e.target.files?.[0] || null)}
+                            className="text-xs text-gray-600 w-full"
+                          />
+                        </div>
                         <div className="flex justify-center gap-2">
                           <button
                             onClick={() => handleSave(product.id)}
-                            className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-green-700 transition-colors"
+                            disabled={saving}
+                            className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-green-700 disabled:opacity-50 transition-colors"
                           >
-                            저장
+                            {saving ? "저장 중..." : "저장"}
                           </button>
                           <button
-                            onClick={() => setEditingId(null)}
+                            onClick={() => { setEditingId(null); setImageFile(null); }}
                             className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 transition-colors"
                           >
                             취소
